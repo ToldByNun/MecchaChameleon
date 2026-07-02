@@ -153,6 +153,19 @@ GuiPresets MakeDefaultPresets() {
 	presets.colorPicker.popupPadding = 8.f;
 	presets.colorPicker.grabRadius = 5.f;
 
+	presets.keybind.labelColor = ColorFromHex(0xE8E8E8);
+	presets.keybind.boxBackground = ColorFromHex(0x101010);
+	presets.keybind.boxBackgroundListening = ColorFromHex(0x171717);
+	presets.keybind.boxBorder = ColorFromHex(0x292929);
+	presets.keybind.boxBorderHovered = ColorFromHex(0xC46B84);
+	presets.keybind.boxBorderListening = ColorFromHex(0xC46B84);
+	presets.keybind.valueColor = ColorFromHex(0xE8E8E8);
+	presets.keybind.valueListeningColor = ColorFromHex(0xC46B84);
+	presets.keybind.rowHeight = 28.f;
+	presets.keybind.boxHeight = 22.f;
+	presets.keybind.spacing = 8.f;
+	presets.keybind.rounding = 2.f;
+
 	return presets;
 }
 

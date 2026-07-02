@@ -12,6 +12,7 @@
 #include "../../Engine/ImGui/Custom/Dropdown.hpp"
 #include "../../Engine/ImGui/Custom/ColorPicker.hpp"
 #include "../../Engine/ImGui/Custom/MultiCombo.hpp"
+#include "../../Engine/ImGui/Custom/Keybind.hpp"
 
 struct MenuGenerals {
 	enum MenuCategory {
@@ -82,6 +83,7 @@ struct AimbotTab {
 	}
 
 	static void renderAimbotOptions() {
+		Custom::Keybind("Keybind", &globals.settings.aimbot.keybind);
 		Custom::MultiCombo("Hitboxes", &globals.settings.aimbot.hitboxMask, MenuGenerals::hitboxOptions, kHitboxFlagCount);
 		Custom::SliderFloat("FOV", &globals.settings.aimbot.fov, 1.f, 180.f, "%.0f");
 		Custom::SliderFloat("Smooth", &globals.settings.aimbot.smooth, 1.f, 20.f, "%.1f");

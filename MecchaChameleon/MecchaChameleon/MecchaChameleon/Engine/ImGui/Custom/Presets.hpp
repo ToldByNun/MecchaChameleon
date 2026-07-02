@@ -164,6 +164,21 @@ struct ColorPickerPreset {
 	float grabRadius = 5.f;
 };
 
+struct KeybindPreset {
+	ImVec4 labelColor{};
+	ImVec4 boxBackground{};
+	ImVec4 boxBackgroundListening{};
+	ImVec4 boxBorder{};
+	ImVec4 boxBorderHovered{};
+	ImVec4 boxBorderListening{};
+	ImVec4 valueColor{};
+	ImVec4 valueListeningColor{};
+	float rowHeight = 28.f;
+	float boxHeight = 22.f;
+	float spacing = 8.f;
+	float rounding = 2.f;
+};
+
 struct GuiPresets {
 	MainGuiPreset mainGui{};
 	TopBarPreset topBar{};
@@ -174,6 +189,7 @@ struct GuiPresets {
 	DropdownPreset dropdown{};
 	MultiComboPreset multiCombo{};
 	ColorPickerPreset colorPicker{};
+	KeybindPreset keybind{};
 };
 
 extern GuiPresets g_presets;

@@ -143,6 +143,7 @@
   <ItemGroup>
     <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\ColorPicker.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\Dropdown.cpp" />
+    <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\Keybind.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\MultiCombo.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\FooterBar.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\Custom\MainGui.cpp" />
@@ -164,6 +165,7 @@
     <ClCompile Include="MecchaChameleon\Manager\Globals\Globals.cpp" />
     <ClCompile Include="MecchaChameleon\Modules\Aimbot\Aimbot.cpp" />
     <ClCompile Include="MecchaChameleon\Modules\ESP\ESP.cpp" />
+    <ClCompile Include="MecchaChameleon\Modules\Exploits\Exploits.cpp" />
     <ClCompile Include="MecchaChameleon\Modules\Menu\Menu.cpp" />
     <ClCompile Include="MecchaChameleon\Modules\Overlay\Overlay.cpp" />
   </ItemGroup>
@@ -171,6 +173,7 @@
     <ClInclude Include="MecchaChameleon\Engine\helpers.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\ColorPicker.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\Dropdown.hpp" />
+    <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\Keybind.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\MultiCombo.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\FooterBar.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\Custom\MainGui.hpp" />
@@ -196,6 +199,7 @@
     <ClInclude Include="MecchaChameleon\Manager\Globals\Globals.hpp" />
     <ClInclude Include="MecchaChameleon\Modules\Aimbot\Aimbot.hpp" />
     <ClInclude Include="MecchaChameleon\Modules\ESP\ESP.hpp" />
+    <ClInclude Include="MecchaChameleon\Modules\Exploits\Exploits.hpp" />
     <ClInclude Include="MecchaChameleon\Modules\Menu\Menu.hpp" />
     <ClInclude Include="MecchaChameleon\Modules\Overlay\Overlay.hpp" />
   </ItemGroup>
