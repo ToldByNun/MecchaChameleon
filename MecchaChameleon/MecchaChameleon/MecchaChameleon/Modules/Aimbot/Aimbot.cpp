@@ -14,7 +14,7 @@ namespace {
 void Aimbot::onAimbot(const std::vector<TrackedActor>& actors, const FMinimalViewInfo& viewInfo) {
 	if (!globals.settings.aimbot.enabled) return;
 
-	if (!(GetAsyncKeyState(globals.settings.aimbot.keybind) & 0x8000)) {
+	if (!(GetAsyncKeyState(globals.settings.aimbot.aimKeybind) & 0x8000)) {
 		this->lockedPawn = 0;
 		return;
 	}
@@ -34,12 +34,7 @@ void Aimbot::onAimbot(const std::vector<TrackedActor>& actors, const FMinimalVie
 	SendInput(1, &input, sizeof(INPUT));
 }
 
-bool Aimbot::getBoneScreenPos(
-	const TrackedActor& actor,
-	int boneIndex,
-	const FMinimalViewInfo& viewInfo,
-	FVector2D& outScreenPos
-) {
+bool Aimbot::getBoneScreenPos(const TrackedActor& actor, int boneIndex, const FMinimalViewInfo& viewInfo, FVector2D& outScreenPos) {
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 
 	if (boneIndex >= 0
@@ -65,11 +60,7 @@ bool Aimbot::getBoneScreenPos(
 	);
 }
 
-bool Aimbot::getActorAimScreenPos(
-	const TrackedActor& actor,
-	const FMinimalViewInfo& viewInfo,
-	FVector2D& outAimPosition2D
-) {
+bool Aimbot::getActorAimScreenPos(const TrackedActor& actor, const FMinimalViewInfo& viewInfo, FVector2D& outAimPosition2D) {
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 	const ImVec2 screenCenter(displaySize.x / 2.0f, displaySize.y / 2.0f);
 	const unsigned int hitboxMask = getActiveHitboxMask();
@@ -117,11 +108,7 @@ bool Aimbot::isInFoV(const TrackedActor& actor, const FMinimalViewInfo& viewInfo
 	return distance <= globals.settings.aimbot.fov;
 }
 
-bool Aimbot::getClosestTargetToCursor(
-	const std::vector<TrackedActor>& actors,
-	const FMinimalViewInfo& viewInfo,
-	FVector2D& outAimPosition2D
-) {
+bool Aimbot::getClosestTargetToCursor(const std::vector<TrackedActor>& actors, const FMinimalViewInfo& viewInfo, FVector2D& outAimPosition2D) {
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 	const ImVec2 screenCenter(displaySize.x / 2.0f, displaySize.y / 2.0f);
 
