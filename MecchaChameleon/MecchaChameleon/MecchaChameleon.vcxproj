@@ -158,6 +158,8 @@
     <ClCompile Include="MecchaChameleon\Engine\ImGui\imgui_impl_win32.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\imgui_tables.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\ImGui\imgui_widgets.cpp" />
+    <ClCompile Include="MecchaChameleon\Engine\InternalBridge\InternalBridge.cpp" />
+    <ClCompile Include="MecchaChameleon\Engine\Injector\Injector.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\MecchaChameleon\MecchaChameleon.cpp" />
     <ClCompile Include="MecchaChameleon\Engine\Unreal\Unreal.cpp" />
     <ClCompile Include="MecchaChameleon\main.cpp" />
@@ -190,6 +192,8 @@
     <ClInclude Include="MecchaChameleon\Engine\ImGui\imstb_rectpack.h" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\imstb_textedit.h" />
     <ClInclude Include="MecchaChameleon\Engine\ImGui\imstb_truetype.h" />
+    <ClInclude Include="MecchaChameleon\Engine\InternalBridge\InternalBridge.hpp" />
+    <ClInclude Include="MecchaChameleon\Engine\Injector\Injector.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\MecchaChameleon\MecchaChameleon.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\Memory\Memory.hpp" />
     <ClInclude Include="MecchaChameleon\Engine\offsets.hpp" />
