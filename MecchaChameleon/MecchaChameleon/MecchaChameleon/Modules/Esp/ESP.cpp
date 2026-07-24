@@ -6,27 +6,22 @@
 #include <cfloat>
 #include <utility>
 
-bool isRenderValid(bool sameTeam, bool onlyEnemiesEnabled, bool isLocalPlayer, bool devMode) {
-	if (sameTeam && onlyEnemiesEnabled) return false;
-
+bool isRenderValid(const TrackedActor& actor, bool onlyEnemiesEnabled, bool devMode) {
 	if (devMode) return true;
 
-	if (isLocalPlayer) return false;
+	if (actor.isLocalPlayer) return false;
+
+	if (actor.teamKnown && actor.sameTeam && onlyEnemiesEnabled) return false;
 
 	return true;
 }
 
 // also very scuffed but its on my todo list
 ImU32 getESPColor(const TrackedActor& actor, const ImVec4& defaultSetting, const ImVec4& enemySetting) {
-	const ImVec4& color = (globals.settings.esp.isTeammateColorEnabled && !actor.sameTeam)
+	const ImVec4& color = (actor.teamKnown && globals.settings.esp.isTeammateColorEnabled && !actor.sameTeam)
 		? enemySetting
 		: defaultSetting;
 	return Custom::ColorToU32(color);
-}
-
-void drawOutlinedLine(ImDrawList* drawList, ImVec2 from, ImVec2 to, ImU32 color) {
-	drawList->AddLine(from, to, IM_COL32(0, 0, 0, 255), 4.0f);
-	drawList->AddLine(from, to, color, 2.0f);
 }
 
 void ESP::renderESP(const std::vector<TrackedActor>& actors, const FMinimalViewInfo& viewInfo) {
@@ -64,7 +59,7 @@ void ESP::renderBox(const std::vector<TrackedActor>& actors, const FMinimalViewI
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 
 		ActorScreenBounds bounds{};
 		if (!tryGetActorScreenBoundsForEsp(
@@ -97,7 +92,7 @@ void ESP::renderCorners(const std::vector<TrackedActor>& actors, const FMinimalV
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 
 		ActorScreenBounds bounds{};
 		if (!tryGetActorScreenBoundsForEsp(
@@ -156,7 +151,7 @@ void ESP::renderSkeleton(const std::vector<TrackedActor>& actors, const FMinimal
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 		if (actor.boneList.size() < kSkeletonBoneCount) continue;
 
 		auto getBoneScreen = [&](int index, FVector2D& out) -> bool {
@@ -196,7 +191,7 @@ void ESP::renderNameDistance(const std::vector<TrackedActor>& actors, const FMin
 	FVector2D screenTop;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 
 		bool bVisibleTop = this->unreal.WorldToScreen(
 			viewInfo,
@@ -283,7 +278,7 @@ void ESP::renderSnaplines(const std::vector<TrackedActor>& actors, const FMinima
 	int linesDrawn = 0;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 
 		FVector2D screenPos;
 		if (!this->unreal.WorldToScreen(viewInfo, FVector(actor.location.x, actor.location.y, actor.location.z - actor.playerSize), screenPos, displaySize.x, displaySize.y)) {
@@ -322,7 +317,7 @@ void ESP::renderChineseHat(const std::vector<TrackedActor>& actors, const FMinim
 	constexpr float twoPi = 6.28318530718f;
 
 	for (const TrackedActor& actor : actors) {
-		if (!isRenderValid(actor.sameTeam, globals.settings.esp.onlyEnemies, actor.isLocalPlayer, globals.settings.esp.devMode)) continue;
+		if (!isRenderValid(actor, globals.settings.esp.onlyEnemies, globals.settings.esp.devMode)) continue;
 		if (actor.boneList.size() < kSkeletonBoneCount) continue;
 
 		const FVector headWorld = boneToVector(actor.boneList[HEAD]);

@@ -29,6 +29,7 @@ namespace Offsets {
                 static constexpr uintptr_t Class = 0x10;
                 static constexpr uintptr_t Name = 0x18;
                 static constexpr uintptr_t RootComponent = 0x1B8;
+                static constexpr uintptr_t PlayerState = 0x2C8;
                 static constexpr uintptr_t ExtendedPhysicsCharacterMoverComponent = 0x3F8;
 
                 struct SComponent {

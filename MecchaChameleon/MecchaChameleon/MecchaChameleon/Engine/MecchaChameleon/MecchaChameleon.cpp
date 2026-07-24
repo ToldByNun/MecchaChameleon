@@ -6,6 +6,13 @@
 #include <chrono>
 #include <thread>
 #include <algorithm>
+#include <cmath>
+
+namespace {
+	constexpr uint32_t kSupportedGameTimeDateStamp = 0x99410699;
+	constexpr uint32_t kSupportedGameImageSize = 0x0AB00000;
+	constexpr const char* kSupportedGameLabel = "MECCHA CHAMELEON 3.0.0 / UE5.6 CL-44394996";
+}
 
 MecchaChameleon::~MecchaChameleon() {
 	stopBackgroundUpdate();
@@ -23,6 +30,11 @@ void MecchaChameleon::deinit() {
 	playerController = 0;
 	cameraManager = 0;
 	gameState = 0;
+	teamOffsetsClass = 0;
+	liveSurvivorsPlayerStateOffset = 0;
+	huntersPlayerStateOffset = 0;
+	actorCache.clear();
+	actorSmoothing.clear();
 	memory.detachFromProcess();
 }
 
@@ -40,7 +52,7 @@ void MecchaChameleon::stopBackgroundUpdate() {
 }
 
 void MecchaChameleon::updateLoop() {
-	const auto interval = std::chrono::milliseconds(1);
+	const auto interval = std::chrono::milliseconds(10);
 
 	while (this->backgroundRunning) {
 		update();
@@ -62,20 +74,47 @@ bool MecchaChameleon::init() {
 
 	if (!this->check(memory.baseAddress, "BaseAddress")) return false;
 
-	AobResult worldResult = this->memory.resolveAob(
+	const uint32_t peOffset = this->memory.readMemory<uint32_t>(memory.baseAddress + 0x3C);
+	const uintptr_t ntHeaders = memory.baseAddress + peOffset;
+	const uint32_t peSignature = this->memory.readMemory<uint32_t>(ntHeaders);
+	const uint32_t timeDateStamp = this->memory.readMemory<uint32_t>(ntHeaders + 0x08);
+	const uint32_t imageSize = this->memory.readMemory<uint32_t>(ntHeaders + 0x50);
+	if (peOffset < 0x40 || peOffset > 0x1000 || peSignature != 0x00004550
+		|| timeDateStamp != kSupportedGameTimeDateStamp
+		|| imageSize != kSupportedGameImageSize) {
+		std::cerr << "[-] Unsupported game build. Overlay disabled to prevent wrong positions.\n"
+			<< "    Supported: " << kSupportedGameLabel << "\n"
+			<< "    Detected timestamp=0x" << std::hex << timeDateStamp
+			<< " imageSize=0x" << imageSize << std::dec << "\n";
+		memory.detachFromProcess();
+		return false;
+	}
+	std::cout << "[+] Compatible game build: " << kSupportedGameLabel << "\n";
+
+	const AobResult worldResult = this->memory.resolveAob(
 		Offsets::AOBs::GWorldAOB,
 		Offsets::AOBs::GWorldInstructionOffset,
 		RipMode::Mov
 	);
+	if (!worldResult.match || !worldResult.target || !worldResult.value) {
+		std::cerr << "[-] GWorld signature did not resolve for this build.\n";
+		return false;
+	}
 	this->gWorldAddress = worldResult.target;
 	this->world = worldResult.value;
 	Offsets::GWorld = this->gWorldAddress;
 
-	this->names = this->memory.resolveAob(
+	const AobResult namesResult = this->memory.resolveAob(
 		Offsets::AOBs::GNamesAOB,
 		Offsets::AOBs::GNamesInstructionOffset,
 		RipMode::Lea
-	).value; Offsets::GNames = this->names;
+	);
+	if (!namesResult.match || !namesResult.target || !namesResult.value) {
+		std::cerr << "[-] GNames signature did not resolve for this build.\n";
+		return false;
+	}
+	this->names = namesResult.value;
+	Offsets::GNames = this->names;
 
 	if (!resolveChain()) return false;
 
@@ -151,6 +190,9 @@ bool MecchaChameleon::validatePlayerArray() {
 		uintptr_t pawn = this->memory.readMemory<uintptr_t>(playerState + Offsets::SWorld::SGameState::SPlayerArray::Pawn);
 		if (!this->check(pawn, "Pawn")) continue;
 
+		const PlayerRole role = this->getRoleFromClass(pawn);
+		if (role != PlayerRole::HUNTER && role != PlayerRole::SURVIVOR) continue;
+
 		uintptr_t headPosition = this->memory.readMemory<uintptr_t>(pawn + Offsets::SWorld::SGameState::SPlayerArray::SPawn::HeadPosition);
 		if (!this->check(headPosition, "HeadPosition")) continue;
 
@@ -160,14 +202,48 @@ bool MecchaChameleon::validatePlayerArray() {
 		uintptr_t skeletalMesh = this->memory.readMemory<uintptr_t>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::SkeletalMesh);
 		if (!this->check(skeletalMesh, "SkeletalMesh")) continue;
 
-		TArray boneSpace = this->memory.readMemory<TArray>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::BoneSpaceTransforms);
-		if (!this->check(boneSpace, "BoneSpaceTransforms")) continue;
-
-		TArray componentSpace = this->memory.readMemory<TArray>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::ComponentSpaceTransforms);
+		TArray componentSpace = this->readBoneTransforms(mesh);
 		if (!this->check(componentSpace, "ComponentSpaceTransforms")) continue;
 	}
 
 	return true;
+}
+
+bool MecchaChameleon::resolveTeamArrayOffsets() {
+	const uintptr_t gameStateClass = this->memory.readMemory<uintptr_t>(this->gameState + 0x10);
+	if (!isValidPtr(gameStateClass)) return false;
+
+	if (gameStateClass == this->teamOffsetsClass)
+		return this->liveSurvivorsPlayerStateOffset != 0
+			&& this->huntersPlayerStateOffset != 0;
+
+	this->teamOffsetsClass = gameStateClass;
+	this->liveSurvivorsPlayerStateOffset = 0;
+	this->huntersPlayerStateOffset = 0;
+
+	std::unordered_set<uintptr_t> seenClasses;
+	uintptr_t currentClass = gameStateClass;
+	while (isValidPtr(currentClass) && seenClasses.insert(currentClass).second) {
+		std::unordered_set<uintptr_t> seenFields;
+		uintptr_t field = this->memory.readMemory<uintptr_t>(currentClass + 0x50);
+		while (isValidPtr(field) && seenFields.insert(field).second) {
+			const std::string fieldName = this->resolveName(
+				this->memory.readMemory<uint32_t>(field + 0x20)
+			);
+			const int32_t fieldOffset = this->memory.readMemory<int32_t>(field + 0x44);
+			if (fieldOffset >= 0x100 && fieldOffset < 0x4000) {
+				if (fieldName == "LiveSurvivors_PlayerState")
+					this->liveSurvivorsPlayerStateOffset = static_cast<uintptr_t>(fieldOffset);
+				else if (fieldName == "HuntersPlayerState")
+					this->huntersPlayerStateOffset = static_cast<uintptr_t>(fieldOffset);
+			}
+			field = this->memory.readMemory<uintptr_t>(field + 0x18);
+		}
+		currentClass = this->memory.readMemory<uintptr_t>(currentClass + 0x40);
+	}
+
+	return this->liveSurvivorsPlayerStateOffset != 0
+		&& this->huntersPlayerStateOffset != 0;
 }
 
 FVector MecchaChameleon::readRelativeLocation(uintptr_t rootComponent) {
@@ -248,9 +324,12 @@ FTransformD MecchaChameleon::readTransform(uintptr_t address)
 
 	if (!isValidPtr(address)) return transform;
 
-	transform.rotation = this->memory.readMemory<FQuat>(address + 0x00);
-	transform.translation = this->memory.readMemory<FVectorD>(address + 0x20);
-	transform.scale3d = this->memory.readMemory<FVectorD>(address + 0x40);
+	uint8_t bytes[Offsets::SWorld::SGameState::SPlayerArray::SMesh::BoneTransformStride]{};
+	if (!this->memory.readRawMemory(address, bytes, sizeof(bytes))) return transform;
+
+	std::memcpy(&transform.rotation, bytes + 0x00, sizeof(transform.rotation));
+	std::memcpy(&transform.translation, bytes + 0x20, sizeof(transform.translation));
+	std::memcpy(&transform.scale3d, bytes + 0x40, sizeof(transform.scale3d));
 
 	return transform;
 }
@@ -280,7 +359,11 @@ bool MecchaChameleon::isValidPtr(uintptr_t ptr) {
 }
 
 bool MecchaChameleon::isValidTArray(const TArray& array, int32_t minCount, int32_t maxCount) {
-	return isValidPtr(array.data) && array.count >= minCount && array.count <= maxCount;
+	return isValidPtr(array.data)
+		&& array.count >= minCount
+		&& array.count <= maxCount
+		&& array.max >= array.count
+		&& array.max <= 4096;
 }
 
 TArray MecchaChameleon::readBoneTransforms(uintptr_t mesh) {
@@ -289,6 +372,7 @@ TArray MecchaChameleon::readBoneTransforms(uintptr_t mesh) {
 	if (!isValidTArray(transforms, kSkeletonBoneCount, 256)) {
 		transforms.data = this->memory.readMemory<uintptr_t>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::CachedComponentSpaceTransforms);
 		transforms.count = this->memory.readMemory<int32_t>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::CachedComponentSpaceTransforms + 0x8);
+		transforms.max = this->memory.readMemory<int32_t>(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::CachedComponentSpaceTransforms + 0xC);
 	}
 
 	return transforms;
@@ -305,45 +389,84 @@ std::vector<FVectorD> MecchaChameleon::readSkeletonBones(uintptr_t mesh) {
 
 	FTransformD componentToWorld = this->readTransform(mesh + Offsets::SWorld::SGameState::SPlayerArray::SMesh::ComponentToWorld);
 	const int boneCount = min(transforms.count, kSkeletonBoneCount);
+	const size_t stride = Offsets::SWorld::SGameState::SPlayerArray::SMesh::BoneTransformStride;
+	std::vector<uint8_t> transformBytes(static_cast<size_t>(boneCount) * stride);
+
+	if (!this->memory.readRawMemory(transforms.data, transformBytes.data(), transformBytes.size()))
+		return bones;
 
 	bones.reserve(boneCount);
 
 	for (int boneIndex = 0; boneIndex < boneCount; boneIndex++) {
-		uintptr_t boneAddress = transforms.data + static_cast<uintptr_t>(boneIndex) * Offsets::SWorld::SGameState::SPlayerArray::SMesh::BoneTransformStride;
+		const uint8_t* boneBytes = transformBytes.data() + static_cast<size_t>(boneIndex) * stride;
+		FVectorD translation{};
+		std::memcpy(&translation, boneBytes + 0x20, sizeof(translation));
 
-		if (!isValidPtr(boneAddress)) break;
-
-		FTransformD boneComponent = this->readTransform(boneAddress);
-		bones.push_back(this->TransformPosition(componentToWorld, boneComponent.translation));
+		FVectorD worldBone = this->TransformPosition(componentToWorld, translation);
+		if (!std::isfinite(worldBone.x) || !std::isfinite(worldBone.y) || !std::isfinite(worldBone.z))
+			return {};
+		bones.push_back(worldBone);
 	}
 
 	return bones;
 }
 
-bool MecchaChameleon::tryReadTrackedActor(uintptr_t playerState, uintptr_t localPawn, PlayerRole localRole, TrackedActor& outActor) {
+bool MecchaChameleon::tryReadTrackedActor(
+	uintptr_t playerState,
+	uintptr_t localPawn,
+	PlayerRole localRole,
+	PlayerRole authoritativeRole,
+	uintptr_t gameplayPawn,
+	TrackedActor& outActor
+) {
 	if (!isValidPtr(playerState)) return false;
 
 	std::string playerName = this->memory.readFString(playerState + Offsets::SWorld::SGameState::SPlayerArray::PlayerName);
 
 	uintptr_t pawn = this->memory.readMemory<uintptr_t>(playerState + Offsets::SWorld::SGameState::SPlayerArray::Pawn);
+	if (isValidPtr(gameplayPawn))
+		pawn = gameplayPawn;
 	if (!isValidPtr(pawn)) return false;
 
-	PlayerRole playerRole = this->getRoleFromClass(pawn);
+	PlayerRole playerRole = authoritativeRole;
+	if (playerRole != PlayerRole::HUNTER && playerRole != PlayerRole::SURVIVOR)
+		playerRole = this->getRoleFromClass(pawn);
+	if (playerRole != PlayerRole::HUNTER && playerRole != PlayerRole::SURVIVOR)
+		return false;
 
 	uintptr_t headPosition = this->memory.readMemory<uintptr_t>(pawn + Offsets::SWorld::SGameState::SPlayerArray::SPawn::HeadPosition);
-	if (!isValidPtr(headPosition)) return false;
+	double headRadius = 30.0;
+	double playerSize = 90.0;
 
-	double headRadius = this->memory.readMemory<double>(headPosition + Offsets::SWorld::SGameState::SPlayerArray::SPawn::SHeadPosition::HeadRadius);
-	double playerSize = this->memory.readMemory<double>(headPosition + Offsets::SWorld::SGameState::SPlayerArray::SPawn::SHeadPosition::PlayerSize);
+	// Head data is optional across pawn variants. Invalid optional data should
+	// degrade the hat/static box, not remove the whole player from ESP.
+	if (isValidPtr(headPosition)) {
+		const double readHeadRadius = this->memory.readMemory<double>(headPosition + Offsets::SWorld::SGameState::SPlayerArray::SPawn::SHeadPosition::HeadRadius);
+		const double readPlayerSize = this->memory.readMemory<double>(headPosition + Offsets::SWorld::SGameState::SPlayerArray::SPawn::SHeadPosition::PlayerSize);
+
+		if (std::isfinite(readHeadRadius) && readHeadRadius >= 1.0 && readHeadRadius <= 250.0)
+			headRadius = readHeadRadius;
+		if (std::isfinite(readPlayerSize) && readPlayerSize >= 20.0 && readPlayerSize <= 500.0)
+			playerSize = readPlayerSize;
+	}
 
 	uintptr_t mesh = this->memory.readMemory<uintptr_t>(pawn + Offsets::SWorld::SGameState::SPlayerArray::SPawn::Mesh);
 	std::vector<FVectorD> bones = this->readSkeletonBones(mesh);
 
-	uintptr_t rootComponent = this->memory.readMemory<uintptr_t>(pawn + Offsets::SWorld::SLevel::SActor::RootComponent);
-	if (!isValidPtr(rootComponent)) return false;
-
 	PlayerLocationRead location = this->readPlayerLocation(pawn);
+	if (!location.hasWorldLocation && bones.size() >= kSkeletonBoneCount) {
+		const FVectorD& anchor = bones[SPINE1];
+		if (std::isfinite(anchor.x) && std::isfinite(anchor.y) && std::isfinite(anchor.z)) {
+			location.worldLocation = { anchor.x, anchor.y, anchor.z };
+			location.hasWorldLocation = true;
+		}
+	}
 	if (!location.hasWorldLocation) return false;
+
+	const bool teamKnown = localRole != PlayerRole::UNKNOWN
+		&& localRole != PlayerRole::SPECTATOR
+		&& playerRole != PlayerRole::UNKNOWN
+		&& playerRole != localRole;
 
 	outActor = {
 		location.worldLocation,
@@ -351,9 +474,12 @@ bool MecchaChameleon::tryReadTrackedActor(uintptr_t playerState, uintptr_t local
 		headRadius,
 		playerSize,
 		playerName,
-		localRole == playerRole && playerRole != PlayerRole::UNKNOWN,
+		playerRole,
+		false,
+		teamKnown,
 		pawn == localPawn,
-		pawn
+		pawn,
+		playerState
 	};
 
 	return true;
@@ -373,6 +499,131 @@ void MecchaChameleon::clearSnapshot() {
 	std::lock_guard<std::mutex> lock(this->dataMutex);
 	this->actors.clear();
 	this->viewInfo = {};
+	this->actorSmoothing.clear();
+	this->actorCache.clear();
+}
+
+namespace {
+	double distanceSquared(const FVector& a, const FVector& b) {
+		const double dx = a.x - b.x;
+		const double dy = a.y - b.y;
+		const double dz = a.z - b.z;
+		return dx * dx + dy * dy + dz * dz;
+	}
+
+	double distanceSquared(const FVectorD& a, const FVectorD& b) {
+		const double dx = a.x - b.x;
+		const double dy = a.y - b.y;
+		const double dz = a.z - b.z;
+		return dx * dx + dy * dy + dz * dz;
+	}
+
+	FVector lerpVector(const FVector& from, const FVector& to, double alpha) {
+		return {
+			from.x + (to.x - from.x) * alpha,
+			from.y + (to.y - from.y) * alpha,
+			from.z + (to.z - from.z) * alpha
+		};
+	}
+
+	FVectorD lerpVector(const FVectorD& from, const FVectorD& to, double alpha) {
+		return {
+			from.x + (to.x - from.x) * alpha,
+			from.y + (to.y - from.y) * alpha,
+			from.z + (to.z - from.z) * alpha
+		};
+	}
+}
+
+void MecchaChameleon::stabilizeTrackedActor(TrackedActor& actor, std::chrono::steady_clock::time_point now) {
+	constexpr double kRootOutlierDistanceSq = 2500.0 * 2500.0;
+	constexpr double kPendingMatchDistanceSq = 250.0 * 250.0;
+	constexpr double kBoneOutlierDistanceSq = 750.0 * 750.0;
+	constexpr double kMaxBoneFromRootSq = 2000.0 * 2000.0;
+	constexpr double kSmoothingSeconds = 0.045;
+
+	auto [it, inserted] = this->actorSmoothing.try_emplace(actor.pawn);
+	ActorSmoothingState& state = it->second;
+	if (inserted) {
+		state.location = actor.location;
+		state.bones = actor.boneList;
+		state.lastUpdate = now;
+		state.lastGoodBones = now;
+		return;
+	}
+
+	const double elapsed = std::clamp(
+		std::chrono::duration<double>(now - state.lastUpdate).count(),
+		0.001,
+		0.1
+	);
+	const double alpha = 1.0 - std::exp(-elapsed / kSmoothingSeconds);
+	bool acceptedTeleport = false;
+
+	if (distanceSquared(state.location, actor.location) > kRootOutlierDistanceSq) {
+		if (state.pendingLocationSamples > 0
+			&& distanceSquared(state.pendingLocation, actor.location) <= kPendingMatchDistanceSq) {
+			state.pendingLocationSamples++;
+		}
+		else {
+			state.pendingLocation = actor.location;
+			state.pendingLocationSamples = 1;
+		}
+
+		if (state.pendingLocationSamples >= 2) {
+			state.location = actor.location;
+			state.pendingLocationSamples = 0;
+			acceptedTeleport = true;
+		}
+		else {
+			actor.location = state.location;
+			actor.boneList = state.bones;
+			state.lastUpdate = now;
+			return;
+		}
+	}
+	else {
+		state.pendingLocationSamples = 0;
+		state.location = lerpVector(state.location, actor.location, alpha);
+		actor.location = state.location;
+	}
+
+	bool bonesArePlausible = actor.boneList.size() == kSkeletonBoneCount;
+	if (bonesArePlausible) {
+		for (const FVectorD& bone : actor.boneList) {
+			const double dx = bone.x - actor.location.x;
+			const double dy = bone.y - actor.location.y;
+			const double dz = bone.z - actor.location.z;
+			if (dx * dx + dy * dy + dz * dz > kMaxBoneFromRootSq) {
+				bonesArePlausible = false;
+				break;
+			}
+		}
+	}
+
+	if (bonesArePlausible) {
+		if (!acceptedTeleport && state.bones.size() == actor.boneList.size()) {
+			for (size_t i = 0; i < actor.boneList.size(); i++) {
+				if (distanceSquared(state.bones[i], actor.boneList[i]) <= kBoneOutlierDistanceSq)
+					actor.boneList[i] = lerpVector(state.bones[i], actor.boneList[i], alpha);
+				else
+					actor.boneList[i] = state.bones[i];
+			}
+		}
+
+		state.bones = actor.boneList;
+		state.lastGoodBones = now;
+	}
+	else if (!state.bones.empty()
+		&& std::chrono::duration<double>(now - state.lastGoodBones).count() <= 0.15) {
+		actor.boneList = state.bones;
+	}
+	else {
+		actor.boneList.clear();
+		state.bones.clear();
+	}
+
+	state.lastUpdate = now;
 }
 
 bool MecchaChameleon::updateWorldPointer() {
@@ -452,8 +703,13 @@ bool MecchaChameleon::refresh() {
 	if (!isValidPtr(this->gameState) || !isValidPtr(this->cameraManager) || !isValidPtr(this->playerController)) return false;
 
 	uintptr_t localPawn = this->memory.readMemory<uintptr_t>(
-		this->playerController + Offsets::SWorld::SGameInstance::SLocalPlayers::SPlayerController::LocalPawn
+		this->playerController + Offsets::SWorld::SGameInstance::SLocalPlayers::SPlayerController::AcknowledgedPawn
 	);
+	if (!isValidPtr(localPawn)) {
+		localPawn = this->memory.readMemory<uintptr_t>(
+			this->playerController + Offsets::SWorld::SGameInstance::SLocalPlayers::SPlayerController::LocalPawn
+		);
+	}
 
 	this->isValidPtr(localPawn) ? this->localPlayerWorldLocation = readWorldLocation(localPawn) : this->localPlayerWorldLocation = {};
 
@@ -462,6 +718,9 @@ bool MecchaChameleon::refresh() {
 	FMinimalViewInfo newViewInfo = this->memory.readMemory<FMinimalViewInfo>(
 		this->cameraManager + Offsets::SWorld::SGameInstance::SLocalPlayers::SPlayerController::SPlayerCameraManager::CameraInfo
 	);
+
+	bool localPawnIsLive = localRole == PlayerRole::HUNTER
+		|| localRole == PlayerRole::SURVIVOR;
 
 	TArray playerArray = this->memory.readMemory<TArray>(this->gameState + Offsets::SWorld::SGameState::PlayerArray);
 	if (!isValidTArray(playerArray, 1, kMaxTrackedPlayers)) {
@@ -473,14 +732,208 @@ bool MecchaChameleon::refresh() {
 
 	std::vector<TrackedActor> newActors;
 	newActors.reserve(playerArray.count);
+	std::vector<uintptr_t> playerStates(static_cast<size_t>(playerArray.count));
+	std::unordered_set<uintptr_t> seenPawns;
+	std::unordered_set<uintptr_t> seenPlayerStates;
+	const auto snapshotTime = std::chrono::steady_clock::now();
 
-	for (int playerIndex = 0; playerIndex < playerArray.count; playerIndex++) {
-		uintptr_t playerState = this->memory.readMemory<uintptr_t>(playerArray.data + playerIndex * sizeof(uintptr_t));
+	if (!this->memory.readRawMemory(
+		playerArray.data,
+		playerStates.data(),
+		playerStates.size() * sizeof(uintptr_t)
+	)) return false;
+
+	auto readPlayerStateSet = [&](uintptr_t offset, std::unordered_set<uintptr_t>& out) {
+		const TArray array = this->memory.readMemory<TArray>(this->gameState + offset);
+		if (array.count == 0) return array.max >= 0 && array.max <= kMaxTrackedPlayers;
+		if (!isValidTArray(array, 1, kMaxTrackedPlayers)) return false;
+
+		std::vector<uintptr_t> values(static_cast<size_t>(array.count));
+		if (!this->memory.readRawMemory(array.data, values.data(), values.size() * sizeof(uintptr_t)))
+			return false;
+
+		const TArray verified = this->memory.readMemory<TArray>(this->gameState + offset);
+		if (verified.data != array.data || verified.count != array.count || verified.max != array.max)
+			return false;
+
+		for (uintptr_t value : values) {
+			if (isValidPtr(value)) out.insert(value);
+		}
+		return true;
+	};
+
+	std::unordered_set<uintptr_t> liveSurvivorStates;
+	std::unordered_set<uintptr_t> hunterStates;
+	const bool teamOffsetsResolved = this->resolveTeamArrayOffsets();
+	const bool replicatedTeamsValid = teamOffsetsResolved
+		&& readPlayerStateSet(this->liveSurvivorsPlayerStateOffset, liveSurvivorStates)
+		&& readPlayerStateSet(this->huntersPlayerStateOffset, hunterStates);
+
+	if (!replicatedTeamsValid) {
+		std::lock_guard<std::mutex> lock(this->dataMutex);
+		this->actors.clear();
+		this->actorCache.clear();
+		this->actorSmoothing.clear();
+		this->viewInfo = newViewInfo;
+		return true;
+	}
+
+	uintptr_t localPlayerState = 0;
+	for (uintptr_t playerState : playerStates) {
+		if (!isValidPtr(playerState)) continue;
+		const uintptr_t candidatePawn = this->memory.readMemory<uintptr_t>(
+			playerState + Offsets::SWorld::SGameState::SPlayerArray::Pawn
+		);
+		if (candidatePawn == localPawn) {
+			localPlayerState = playerState;
+			break;
+		}
+	}
+	const bool localIsHunter = hunterStates.contains(localPlayerState)
+		&& !liveSurvivorStates.contains(localPlayerState);
+	const bool localIsSurvivor = liveSurvivorStates.contains(localPlayerState)
+		&& !hunterStates.contains(localPlayerState);
+	if (localIsHunter)
+		localRole = PlayerRole::HUNTER;
+	else if (localIsSurvivor)
+		localRole = PlayerRole::SURVIVOR;
+	localPawnIsLive = localIsHunter || localIsSurvivor;
+
+	std::unordered_set<uintptr_t> playerStateLookup;
+	for (uintptr_t playerState : playerStates) {
+		if (isValidPtr(playerState))
+			playerStateLookup.insert(playerState);
+	}
+	std::unordered_map<uintptr_t, uintptr_t> gameplayPawns;
+	const TArray levelActors = this->memory.readMemory<TArray>(
+		this->persistentLevel + Offsets::SWorld::SLevel::Actors
+	);
+	if (isValidTArray(levelActors, 1, 20000)) {
+		std::vector<uintptr_t> levelActorValues(static_cast<size_t>(levelActors.count));
+		if (this->memory.readRawMemory(
+			levelActors.data,
+			levelActorValues.data(),
+			levelActorValues.size() * sizeof(uintptr_t)
+		)) {
+			for (uintptr_t candidate : levelActorValues) {
+				if (!isValidPtr(candidate)) continue;
+				const uintptr_t candidateState = this->memory.readMemory<uintptr_t>(
+					candidate + Offsets::SWorld::SLevel::SActor::PlayerState
+				);
+				if (!playerStateLookup.contains(candidateState)) continue;
+
+				const std::string candidateName = this->getNameByPtr(candidate);
+				if (candidateName.find("FirstPersonCharacter") == std::string::npos)
+					continue;
+
+				const PlayerLocationRead candidateLocation = this->readPlayerLocation(candidate);
+				if (!candidateLocation.hasWorldLocation) continue;
+				gameplayPawns[candidateState] = candidate;
+			}
+		}
+	}
+
+	const TArray verifiedPlayerArray = this->memory.readMemory<TArray>(this->gameState + Offsets::SWorld::SGameState::PlayerArray);
+	if (!isValidTArray(verifiedPlayerArray, 1, kMaxTrackedPlayers)
+		|| verifiedPlayerArray.data != playerArray.data
+		|| verifiedPlayerArray.count != playerArray.count
+		|| verifiedPlayerArray.max != playerArray.max)
+		return false;
+
+	for (uintptr_t playerState : playerStates) {
+		if (!isValidPtr(playerState)) continue;
+		seenPlayerStates.insert(playerState);
+
+		if (localIsHunter && !liveSurvivorStates.contains(playerState)) {
+			this->actorCache.erase(playerState);
+			continue;
+		}
+
 		TrackedActor actor{};
+		PlayerRole authoritativeRole = PlayerRole::UNKNOWN;
+		if (liveSurvivorStates.contains(playerState))
+			authoritativeRole = PlayerRole::SURVIVOR;
+		else if (hunterStates.contains(playerState))
+			authoritativeRole = PlayerRole::HUNTER;
+		const auto gameplayPawnIt = gameplayPawns.find(playerState);
+		const uintptr_t gameplayPawn = gameplayPawnIt != gameplayPawns.end()
+			? gameplayPawnIt->second
+			: 0;
 
-		if (!this->tryReadTrackedActor(playerState, localPawn, localRole, actor)) continue;
+		if (!this->tryReadTrackedActor(playerState, localPawn, localRole, authoritativeRole, gameplayPawn, actor)) {
+			if (!this->tryReadTrackedActor(playerState, localPawn, localRole, authoritativeRole, gameplayPawn, actor)) {
+				auto cached = this->actorCache.find(playerState);
+				if (cached != this->actorCache.end()) {
+					const uintptr_t currentPawn = this->memory.readMemory<uintptr_t>(
+						playerState + Offsets::SWorld::SGameState::SPlayerArray::Pawn
+					);
+					const PlayerRole currentRole = isValidPtr(currentPawn) ? getRoleFromClass(currentPawn) : PlayerRole::UNKNOWN;
+					const bool explicitlyGone = currentRole == PlayerRole::UNKNOWN
+						|| currentRole == PlayerRole::SPECTATOR
+						|| (isValidPtr(currentPawn) && currentPawn != cached->second.actor.pawn);
+					if (explicitlyGone) {
+						this->actorCache.erase(cached);
+					}
+					else if (std::chrono::duration<double>(snapshotTime - cached->second.lastSuccessfulRead).count() <= 2.0) {
+						seenPawns.insert(cached->second.actor.pawn);
+						newActors.push_back(cached->second.actor);
+					}
+				}
+				continue;
+			}
+		}
+		actor.isLocalPlayer = playerState == localPlayerState;
 
-		newActors.push_back(actor);
+		if (!localPawnIsLive
+			&& actor.role != PlayerRole::HUNTER
+			&& actor.role != PlayerRole::SURVIVOR) {
+			this->actorCache.erase(playerState);
+			continue;
+		}
+
+		if (replicatedTeamsValid && (localIsHunter || localIsSurvivor)) {
+			const bool actorIsSurvivor = liveSurvivorStates.contains(playerState);
+			actor.teamKnown = true;
+			actor.sameTeam = localIsHunter ? !actorIsSurvivor : actorIsSurvivor;
+		}
+
+		this->stabilizeTrackedActor(actor, snapshotTime);
+		seenPawns.insert(actor.pawn);
+		this->actorCache[playerState] = { actor, snapshotTime };
+		newActors.push_back(std::move(actor));
+	}
+
+	for (auto it = this->actorCache.begin(); it != this->actorCache.end();) {
+		if (seenPlayerStates.contains(it->first)) {
+			++it;
+			continue;
+		}
+
+		const uintptr_t currentPawn = this->memory.readMemory<uintptr_t>(
+			it->first + Offsets::SWorld::SGameState::SPlayerArray::Pawn
+		);
+		const PlayerRole currentRole = isValidPtr(currentPawn) ? getRoleFromClass(currentPawn) : PlayerRole::UNKNOWN;
+		const bool expired = std::chrono::duration<double>(snapshotTime - it->second.lastSuccessfulRead).count() > 2.0;
+		const bool explicitlyGone = currentRole == PlayerRole::UNKNOWN
+			|| currentRole == PlayerRole::SPECTATOR
+			|| (isValidPtr(currentPawn) && currentPawn != it->second.actor.pawn);
+		if (expired || explicitlyGone) {
+			it = this->actorCache.erase(it);
+			continue;
+		}
+
+		if (!seenPawns.contains(it->second.actor.pawn)) {
+			seenPawns.insert(it->second.actor.pawn);
+			newActors.push_back(it->second.actor);
+		}
+		++it;
+	}
+
+	for (auto it = this->actorSmoothing.begin(); it != this->actorSmoothing.end();) {
+		if (!seenPawns.contains(it->first))
+			it = this->actorSmoothing.erase(it);
+		else
+			++it;
 	}
 
 	std::lock_guard<std::mutex> lock(this->dataMutex);

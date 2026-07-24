@@ -12,10 +12,19 @@
 #include <vector>
 #include <mutex>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <iomanip>
 #include <iostream>
+#include <unordered_map>
 #include <unordered_set>
+
+enum PlayerRole {
+    HUNTER,
+    SURVIVOR,
+    SPECTATOR,
+    UNKNOWN
+};
 
 struct TrackedActor {
     FVector location;
@@ -23,9 +32,12 @@ struct TrackedActor {
     double headRadius;
     double playerSize;
     std::string playerName;
+    PlayerRole role;
     bool sameTeam;
+    bool teamKnown;
     bool isLocalPlayer;
     uintptr_t pawn;
+    uintptr_t playerState;
 };
 
 struct PlayerLocationRead {
@@ -34,13 +46,6 @@ struct PlayerLocationRead {
     FVector moverSyncLocation{}; // heap scan
     bool hasWorldLocation = false;
     bool hasMoverSync = false;
-};
-
-enum PlayerRole {
-    HUNTER,
-    SURVIVOR,
-    SPECTATOR,
-    UNKNOWN
 };
 
 class MecchaChameleon : public IManagedClass {
@@ -79,6 +84,24 @@ private:
     std::atomic<bool> backgroundRunning{ false };
     std::thread updateThread;
 
+    struct ActorSmoothingState {
+        FVector location{};
+        FVector pendingLocation{};
+        std::vector<FVectorD> bones;
+        std::chrono::steady_clock::time_point lastUpdate{};
+        std::chrono::steady_clock::time_point lastGoodBones{};
+        int pendingLocationSamples = 0;
+    };
+    std::unordered_map<uintptr_t, ActorSmoothingState> actorSmoothing;
+    struct CachedTrackedActor {
+        TrackedActor actor{};
+        std::chrono::steady_clock::time_point lastSuccessfulRead{};
+    };
+    std::unordered_map<uintptr_t, CachedTrackedActor> actorCache;
+    uintptr_t teamOffsetsClass = 0;
+    uintptr_t liveSurvivorsPlayerStateOffset = 0;
+    uintptr_t huntersPlayerStateOffset = 0;
+
     bool chainResolved = false;
     void updateLoop();
 
@@ -105,6 +128,8 @@ private:
     bool refresh();
     void clearSnapshot();
     bool updateWorldPointer();
+    void stabilizeTrackedActor(TrackedActor& actor, std::chrono::steady_clock::time_point now);
+    bool resolveTeamArrayOffsets();
 
     template <typename T, typename = void> struct is_tarray : std::false_type {};
     template <typename T> struct is_tarray<T, std::void_t<decltype(std::declval<T>().data), decltype(std::declval<T>().count)>> : std::true_type {};
@@ -263,7 +288,8 @@ public:
         if (className.find("Survivor") != std::string::npos)
             return PlayerRole::SURVIVOR;
 
-        if (className.find("Spectate") != std::string::npos)
+        // Cover SpectatePawn, SpectatorPawn, and Spectating variants.
+        if (className.find("Spectat") != std::string::npos)
             return PlayerRole::SPECTATOR;
 
         return PlayerRole::UNKNOWN;
@@ -282,7 +308,14 @@ private:
     static bool isValidTArray(const TArray& array, int32_t minCount, int32_t maxCount);
     TArray readBoneTransforms(uintptr_t mesh);
     std::vector<FVectorD> readSkeletonBones(uintptr_t mesh);
-    bool tryReadTrackedActor(uintptr_t playerState, uintptr_t localPawn, PlayerRole localRole, TrackedActor& outActor);
+    bool tryReadTrackedActor(
+        uintptr_t playerState,
+        uintptr_t localPawn,
+        PlayerRole localRole,
+        PlayerRole authoritativeRole,
+        uintptr_t gameplayPawn,
+        TrackedActor& outActor
+    );
 };
 
 #endif // MECCHACHAMELEON_HPP

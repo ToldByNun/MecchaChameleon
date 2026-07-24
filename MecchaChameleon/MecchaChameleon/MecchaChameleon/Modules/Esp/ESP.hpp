@@ -6,6 +6,9 @@
 #include "../../Engine/types.hpp"
 #include "../../Engine/MecchaChameleon/MecchaChameleon.hpp"
 #include "../../Engine/Unreal/Unreal.hpp"
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <vector>
 
 enum LabelType {
@@ -61,28 +64,37 @@ namespace {
 		float maxX = -FLT_MAX;
 		float minY = FLT_MAX;
 		float maxY = -FLT_MAX;
-		bool anyVisible = false;
+		int projectedBoneCount = 0;
 
 		for (const FVectorD& bone : actor.boneList) {
 			FVector2D screenPos;
 			if (!unreal.WorldToScreen(viewInfo, boneToVector(bone), screenPos, screenWidth, screenHeight))
 				continue;
+			if (!std::isfinite(screenPos.x) || !std::isfinite(screenPos.y))
+				continue;
+			if (screenPos.x < -screenWidth || screenPos.x > screenWidth * 2.f
+				|| screenPos.y < -screenHeight || screenPos.y > screenHeight * 2.f)
+				continue;
 
-			anyVisible = true;
+			projectedBoneCount++;
 			minX = min(minX, static_cast<float>(screenPos.x));
 			maxX = max(maxX, static_cast<float>(screenPos.x));
 			minY = min(minY, static_cast<float>(screenPos.y));
 			maxY = max(maxY, static_cast<float>(screenPos.y));
 		}
 
-		if (!anyVisible)
+		if (projectedBoneCount < 2 || maxX <= minX || maxY <= minY)
+			return false;
+		if (maxX < 0.f || minX > screenWidth || maxY < 0.f || minY > screenHeight)
+			return false;
+		if ((maxX - minX) > screenWidth || (maxY - minY) > screenHeight)
 			return false;
 
 		constexpr float padding = 3.f;
-		outBounds.left = minX - padding;
-		outBounds.right = maxX + padding;
-		outBounds.top = minY - padding;
-		outBounds.bottom = maxY + padding;
+		outBounds.left = std::clamp(minX - padding, 0.f, screenWidth);
+		outBounds.right = std::clamp(maxX + padding, 0.f, screenWidth);
+		outBounds.top = std::clamp(minY - padding, 0.f, screenHeight);
+		outBounds.bottom = std::clamp(maxY + padding, 0.f, screenHeight);
 		outBounds.valid = true;
 		return true;
 	}
@@ -138,8 +150,9 @@ namespace {
 		bool dynamicBoxes,
 		ActorScreenBounds& outBounds
 	) {
-		if (dynamicBoxes)
-			return tryGetActorScreenBounds(unreal, actor, viewInfo, screenWidth, screenHeight, outBounds);
+		if (dynamicBoxes
+			&& tryGetActorScreenBounds(unreal, actor, viewInfo, screenWidth, screenHeight, outBounds))
+			return true;
 
 		return tryGetLegacyActorScreenBounds(unreal, actor, viewInfo, screenWidth, screenHeight, outBounds);
 	}
@@ -153,16 +166,16 @@ namespace {
 	bool shouldShowOnMinimap(const TrackedActor& actor) {
 		if (actor.isLocalPlayer)
 			return false;
-		if (actor.sameTeam && globals.settings.esp.hideTeammatesMM)
+		if (actor.teamKnown && actor.sameTeam && globals.settings.esp.hideTeammatesMM)
 			return false;
-		if (!actor.sameTeam && globals.settings.esp.hideEnemiesMM)
+		if (actor.teamKnown && !actor.sameTeam && globals.settings.esp.hideEnemiesMM)
 			return false;
 
 		return true;
 	}
 
 	ImU32 getMinimapActorColor(const TrackedActor& actor) {
-		const ImVec4& color = actor.sameTeam
+		const ImVec4& color = !actor.teamKnown || actor.sameTeam
 			? globals.settings.esp.defaultMMColor
 			: globals.settings.esp.enemyMMColor;
 
@@ -205,8 +218,8 @@ namespace {
 		const float rotatedY = static_cast<float>(deltaX) * sinYaw + static_cast<float>(deltaY) * cosYaw;
 
 		return ImVec2(
-			center.x + rotatedX * scale,
-			center.y - rotatedY * scale
+			center.x + rotatedY * scale,
+			center.y - rotatedX * scale
 		);
 	}
 
