@@ -1,3 +1,6 @@
+# Note that this project will most likely still work even if it didnt get updated in a longer time.
+# The signatures and offsets are stable enough that i dont have to update the cheat each time the game updates.
+# If you encounter any issues, let me know via the Issues tab and ill fix it.
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=soft&color=0:0d1117,100:21262d&height=200&section=header&text=MecchaChameleon&fontSize=44&fontColor=e6edf3&desc=external%20cheat%20%C2%B7%20UE5%20memory%20research&descSize=15&descAlignY=66"/>
